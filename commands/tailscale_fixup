@@ -1,0 +1,128 @@
+#!/bin/sh
+#
+# Workaround for tailscaled on FreeBSD leaving tailscale0 without an inet
+# address and installing routes with no source address (packets leave with
+# source 0.0.0.0). Also keeps /etc/resolv.conf pointed at local_unbound.
+#
+# Install:
+#   install -m 555 tailscale_fixup /usr/local/etc/rc.d/tailscale_fixup
+#   sysrc tailscale_fixup_enable=YES
+# Run by hand:
+#   service tailscale_fixup start
+#
+# PROVIDE: tailscale_fixup
+# REQUIRE: tailscaled local_unbound
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="tailscale_fixup"
+rcvar="tailscale_fixup_enable"
+
+load_rc_config $name
+
+: ${tailscale_fixup_enable:="NO"}
+: ${tailscale_fixup_dev:="tailscale0"}
+: ${tailscale_fixup_domain:="mulard-augmented.ts.net"}
+: ${tailscale_fixup_timeout:="90"}     # seconds to wait for tailscaled
+: ${tailscale_fixup_resolv:="YES"}     # rewrite /etc/resolv.conf if needed
+
+start_cmd="${name}_start"
+stop_cmd=":"
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+
+log()
+{
+	logger -t ${name} "$*"
+	echo "${name}: $*"
+}
+
+tailscale_fixup_run()
+{
+	dev=${tailscale_fixup_dev}
+
+	# 1. Wait until tailscaled is up and knows its own IPv4 address.
+	waited=0
+	ip=""
+	while [ ${waited} -lt ${tailscale_fixup_timeout} ]; do
+		if ifconfig ${dev} >/dev/null 2>&1; then
+			ip=$(tailscale ip -4 2>/dev/null | head -n 1)
+			case "${ip}" in
+			100.*)
+				break
+				;;
+			esac
+		fi
+		ip=""
+		sleep 2
+		waited=$((waited + 2))
+	done
+	if [ -z "${ip}" ]; then
+		log "gave up after ${tailscale_fixup_timeout}s: no Tailscale IPv4 address"
+		return 1
+	fi
+
+	# 2. Put the address on the interface if tailscaled did not.
+	if ifconfig ${dev} inet | grep -qw "inet ${ip}"; then
+		log "${dev} already has ${ip}"
+	else
+		if ifconfig ${dev} inet ${ip}/32 alias; then
+			log "added ${ip} to ${dev}"
+		else
+			log "failed to add ${ip} to ${dev}"
+			return 1
+		fi
+	fi
+
+	# 3. Give tailscaled a moment to finish installing routes, then attach
+	#    the address to every IPv4 route that goes out the tunnel.
+	sleep 5
+	fixed=0
+	for dest in $(netstat -rn -f inet | awk -v d="${dev}" '$4 == d { print $1 }'); do
+		if route -q change "${dest}" -iface ${dev} -ifa ${ip} >/dev/null 2>&1; then
+			fixed=$((fixed + 1))
+		else
+			log "could not update route ${dest}"
+		fi
+	done
+	log "updated ${fixed} route(s) on ${dev} to source ${ip}"
+
+	# 4. Make sure the libc resolver goes through local_unbound.
+	if checkyesno tailscale_fixup_resolv; then
+		if grep -q '^nameserver[[:space:]]*127\.0\.0\.1' /etc/resolv.conf 2>/dev/null &&
+		    grep -q "^search.*${tailscale_fixup_domain}" /etc/resolv.conf 2>/dev/null; then
+			:
+		else
+			cp -p /etc/resolv.conf /etc/resolv.conf.pre-tailscale_fixup 2>/dev/null
+			printf 'search %s\nnameserver 127.0.0.1\noptions edns0\n' \
+			    "${tailscale_fixup_domain}" > /etc/resolv.conf
+			log "rewrote /etc/resolv.conf (backup in /etc/resolv.conf.pre-tailscale_fixup)"
+		fi
+	fi
+
+	# 5. Drop any failures unbound cached while the tunnel was broken.
+	if [ -x /usr/sbin/local-unbound-control ]; then
+		/usr/sbin/local-unbound-control flush_zone ts.net >/dev/null 2>&1
+	fi
+
+	# 6. Report.
+	if ping -c 1 -t 3 100.100.100.100 >/dev/null 2>&1; then
+		log "ok: 100.100.100.100 reachable"
+	else
+		log "warning: 100.100.100.100 still not answering"
+		return 1
+	fi
+}
+
+tailscale_fixup_start()
+{
+	# At boot, don't hold up the rest of rc while waiting for tailscaled.
+	if [ "${autoboot}" = "yes" ]; then
+		( tailscale_fixup_run ) >/dev/null 2>&1 &
+	else
+		tailscale_fixup_run
+	fi
+}
+
+run_rc_command "$1"
