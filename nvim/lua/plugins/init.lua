@@ -31,10 +31,15 @@ return {
 	-- coding utilities
 	{
 		'nvim-treesitter/nvim-treesitter',
+		branch = "main",
 		dependencies = {
-			'nvim-treesitter/nvim-treesitter-textobjects',
+			{
+				'nvim-treesitter/nvim-treesitter-textobjects',
+				branch = "main"
+			},
 			{
 				'nvim-treesitter/nvim-treesitter-context',
+				branch = "master",
 				opts = { enabled = true, mode = 'topline', line_numbers = true }
 			},
 		},
@@ -55,20 +60,15 @@ return {
 				end,
 			})
 
-			require('nvim-treesitter.configs').setup({
-				auto_install = true,
-				ensure_installed = {
-					'go', 'gomod', 'gosum', 'gowork', 'lua', 'yaml', 'toml', 'json',
-					'sql', 'proto', 'c', 'python', 'gitignore', 'dockerfile',
-					'markdown',
-				},
-				sync_install = false,
-				ignore_install = {},
-				modules = {},
-				indent = { enable = true },
-				highlight = { enable = true },
-				textobjects = { select = { enable = true, lookahead = true } }
-			})
+			local langs = {
+				'go', 'gomod', 'gosum', 'gowork', 'lua', 'yaml', 'toml', 'json',
+				'sql', 'proto', 'c', 'python', 'gitignore', 'dockerfile',
+				'markdown',
+			}
+
+			-- replaces ensure_installed (async, skips what's already installed)
+			local parsers = vim.list_extend({ 'markdown_inline' }, langs)
+			require('nvim-treesitter').install(parsers)
 		end
 	},
 	{ 'tpope/vim-commentary' },
@@ -122,5 +122,20 @@ return {
 			fuzzy = { implementation = "prefer_rust_with_warning" }
 		},
 		opts_extend = { "sources.default" }
+	},
+	{
+		'ziglang/zig.vim',
+		init = function ()
+			vim.g.zig_fmt_parse_errors = 0
+			vim.g.zig_fmt_autosave = 0
+		end,
+		config = function ()
+			vim.api.nvim_create_autocmd('BufWritePre', {
+				pattern = { "*.zig", "*.zon" },
+				callback = function(ev)
+					vim.lsp.buf.format()
+				end
+			})
+		end
 	}
 }

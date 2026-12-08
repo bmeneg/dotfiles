@@ -19,6 +19,7 @@ vim.opt.undodir = '.nvim/'
 vim.opt.laststatus = 2
 vim.opt.background = 'dark'
 vim.opt.listchars = { space = '_', tab = '> ' }
+vim.opt.cc = '81,101'
 vim.opt.encoding = 'UTF-8'
 
 -- visual
@@ -43,3 +44,4 @@ vim.lsp.enable('clangd')
 vim.lsp.enable('gopls')
 vim.lsp.enable('pyright')
 vim.lsp.enable('ruff')
+vim.lsp.enable('zls')
